@@ -6,6 +6,11 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- `flipperone.experimental.screen`: reads RUN_LENGTH frames (`run_length_decode`). The MCU sends them since
+  flipperone-mcu-firmware #311, and `screenshot()` failed on them.
+
 ## [0.1.0] - 2026-11-15
 
 ### Added

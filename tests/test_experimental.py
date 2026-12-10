@@ -29,10 +29,11 @@ def test_power_screens():
         power_screens.first_frame("INA219:\n  VSYS: 8.8V\n")
 
 
-def frame_message(width: int, height: int, data: bytes) -> bytes:
+def frame_message(width: int, height: int, data: bytes, encoding: int = 0) -> bytes:
     def field(number: int, payload: bytes) -> bytes:
         return bytes([number << 3 | 2, len(payload)]) + payload
-    inner = bytes([1 << 3, width, 2 << 3, height]) + field(5, data)
+    encoding_field = bytes([3 << 3, encoding]) if encoding else b""     # proto3 leaves out PLAIN (0)
+    inner = bytes([1 << 3, width, 2 << 3, height]) + encoding_field + field(5, data)
     message = field(1, inner)
     return bytes([len(message)]) + message
 
@@ -45,7 +46,18 @@ def test_screenshot_over_the_raw_session():
     assert (shot.width, shot.height, shot.pixels) == (3, 2, pixels) and shot.png().startswith(b"\x89PNG")
     assert stream.written[-1] == b"\x03"     # the CLI was brought back to its prompt
     with pytest.raises(CliError):
-        screen.frame_of(bytes([10, 4, 24, 1, 32, 0]))
+        screen.frame_of(bytes([10, 4, 24, 2, 32, 0]))   # DEFLATE
+
+
+def test_screen_run_length_frame():
+    # 3x2: one pixel 5 repeated 3 times, then 3 pixels as they are
+    pixels = bytes([5, 5, 5, 1, 2, 3])
+    shot = screen.frame_of(frame_message(3, 2, b"\x03\x05\x83\x01\x02\x03", encoding=1)[1:])
+    assert shot is not None and (shot.width, shot.height, shot.pixels) == (3, 2, pixels)
+    assert screen.run_length_decode(b"\x7f\x00\x81\x09") == bytes(127) + b"\x09"
+    for cut in (b"\x83\x01\x02", b"\x03"):                   # ends inside a verbatim run, before a repeated byte
+        with pytest.raises(CliError):
+            screen.run_length_decode(cut)
 
 
 def test_screen_frame_parsing_cropping_and_png():
