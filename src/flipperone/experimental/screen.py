@@ -7,9 +7,9 @@ pass through the same frame buffer, so this sees whatever the panel shows.
 
 The wire format (flipperone-mcu-protobuf, ``rpc.proto``): after ``rpc`` the MCU sends the ready marker ``0xFD``; each
 message is a length-delimited ``RpcMessage``. ``StartVirtualDisplayRequest`` (field 4) starts frames
-(``RpcMessage.frame``, field 1: ``Frame`` width 1, height 2, encoding 3, pixel_format 4, data 5; PLAIN, L8), then
-``StopVirtualDisplayRequest`` (5) and ``RpcSessionCloseRequest`` (6) end the session and the text CLI is back. The few
-messages needed are encoded by hand: no protobuf library.
+(``RpcMessage.frame``, field 1: ``Frame`` width 1, height 2, encoding 3, pixel_format 4, data 5; PLAIN or RUN_LENGTH,
+L8), then ``StopVirtualDisplayRequest`` (5) and ``RpcSessionCloseRequest`` (6) end the session and the text CLI is
+back. The few messages needed are encoded by hand: no protobuf library.
 """
 
 from __future__ import annotations
@@ -29,6 +29,7 @@ START = b"\x02\x22\x00"      # RpcMessage{start_virtual_display_request {}}, len
 STOP = b"\x02\x2a\x00"       # RpcMessage{stop_virtual_display_request {}}
 CLOSE = b"\x02\x32\x00"      # RpcMessage{rpc_session_close_request {}}
 VISIBLE_WIDTH = 256          # the panel; the frame buffer is 258 wide, its last 2 columns are not shown
+PLAIN, RUN_LENGTH = 0, 1     # Frame.encoding
 
 
 @dataclass(frozen=True)
@@ -88,6 +89,28 @@ def fields(msg: bytes) -> dict[int, int | bytes]:
     return out
 
 
+def run_length_decode(data: bytes) -> bytes:
+    """The pixels of a RUN_LENGTH frame: an opcode with the high bit set is followed by (opcode & 0x7F) pixels as
+    they are; otherwise by one pixel, repeated (opcode & 0x7F) times."""
+    out = bytearray()
+    i = 0
+    while i < len(data):
+        op = data[i]
+        n = op & 0x7F
+        i += 1
+        if op & 0x80:
+            if i + n > len(data):
+                raise CliError("malformed screen frame: RUN_LENGTH data ends inside a verbatim run")
+            out += data[i:i + n]
+            i += n
+        else:
+            if i >= len(data):
+                raise CliError("malformed screen frame: RUN_LENGTH data ends before a repeated pixel")
+            out += data[i:i + 1] * n
+            i += 1
+    return bytes(out)
+
+
 def frame_of(message: bytes) -> Screen | None:
     """The frame an ``RpcMessage`` carries, or None for any other message."""
     top = fields(message)
@@ -98,9 +121,11 @@ def frame_of(message: bytes) -> Screen | None:
     width, height, data = f.get(1), f.get(2), f.get(5, b"")
     if not isinstance(data, bytes):
         raise CliError("malformed screen frame: no pixel data")
-    if f.get(3, 0) != 0 or f.get(4, 0) != 0:
+    if f.get(3, PLAIN) not in (PLAIN, RUN_LENGTH) or f.get(4, 0) != 0:
         raise CliError(f"screen frame in an encoding this tool does not read (encoding {f.get(3)!r}, "
                        f"format {f.get(4)!r})")
+    if f.get(3) == RUN_LENGTH:
+        data = run_length_decode(data)
     if not isinstance(width, int) or not isinstance(height, int) or len(data) != width * height:
         raise CliError(f"malformed screen frame: {width!r}x{height!r}, {len(data)} bytes")
     return Screen(width, height, bytes(data))
